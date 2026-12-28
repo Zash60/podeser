@@ -586,3 +586,8 @@ node -e "const { createSim } = require('./scripts/custom/sim.cjs'); ..." TRACK=s
 
 ## Mod TAS Mobile — 1.0.3
 - Botões de toque (◀ ▶ ▲ ▼ CP ↺) enviam keydown/keyup (`e.code`) em `window`; painel recolhido no botão "TAS". Testado só em jsdom.
+
+## Mod TAS Mobile — 1.0.6
+- Slow motion: mixins INSERT no sim worker (escala o relógio e o frame do input), controlados por BroadcastChannel. Só registra se os tokens existirem.
+- Upload ao leaderboard/verifyRecordings (kodub) bloqueado enquanto o mod está carregado. Sem o mod, um record local salvo ainda pode ser reenviado.
+- "Wait for me" removido do painel (não funcionava). Testado só em Node, não no app.
