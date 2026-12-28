@@ -1,0 +1,42 @@
+# Local PolyTrack game assets (proprietary, fetched locally)
+/vendor/
+
+# Training runs, checkpoints, exported replays, logs
+/runs/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node
+node_modules/
+npm-debug.log*
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
+
+# Exported replays / recorded sessions (large, regenerated)
+/replays/
+
+# Track / route data files (large, per-run artifacts)
+/track*.txt
+/track8.txt.bak
+/route_solaris.json
+
+# Model checkpoints / weights (large binary artifacts)
+/train/checkpoints/
+*.pt
+*.onnx
+*.pkl
+
+# Local env / secrets
+.env
+.env.local
+

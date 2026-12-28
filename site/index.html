@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PolyTrackEngine · Workbench</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%23ffffff'/%3E%3Cpath d='M7 21l6-9 4 5 3-4 5 8z' fill='%23FFC300'/%3E%3C/svg%3E" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://esm.sh/three@0.170.0",
+    "three/addons/": "https://esm.sh/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+<style>
+  :root {
+    --color-paper: #FFFFFF;
+    --color-chalk: #F5F5F2;
+    --color-concrete: #E4E4DF;
+    --color-graphite: #16171A;
+    --color-asphalt: #0C0D0F;
+    --color-ink-muted: #6C6E73;
+    --color-chrome: #FFC300;
+    --color-signal: #12704C;
+    --font-sans: "Inter", system-ui, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--color-paper);
+    color: var(--color-graphite);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    line-height: 16px;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  .app { display: grid; grid-template-columns: 222px 1fr; height: 100vh; }
+
+  /* ---------------- rail ---------------- */
+  .rail {
+    background: var(--color-paper);
+    border-right: 1px solid var(--color-concrete);
+    display: flex; flex-direction: column; min-height: 0; padding-block: 20px;
+  }
+  .sec-head {
+    display: flex; align-items: baseline; justify-content: space-between;
+    padding: 0 20px 8px;
+    font-family: var(--font-mono); font-size: 10px; line-height: 12px;
+    letter-spacing: .14em; text-transform: uppercase; color: var(--color-ink-muted);
+  }
+  .sec-head .count { font-weight: 400; letter-spacing: .04em; }
+  .sec { min-height: 0; }
+  .sec + .sec { border-top: 1px solid var(--color-concrete); margin-top: 14px; padding-top: 14px; }
+  .sec.scroll { overflow-y: auto; }
+  .track-scroll { max-height: 232px; overflow-y: auto; }
+  .track-scroll::-webkit-scrollbar { width: 6px; }
+  .track-scroll::-webkit-scrollbar-thumb { background: var(--color-concrete); }
+  .sec.scroll::-webkit-scrollbar { width: 6px; }
+  .sec.scroll::-webkit-scrollbar-thumb { background: var(--color-concrete); }
+
+  .row-track {
+    display: flex; align-items: center; justify-content: space-between;
+    height: 32px; padding-left: 18px; padding-right: 20px;
+    border-left: 2px solid transparent; cursor: pointer;
+  }
+  .row-track:hover { background: var(--color-chalk); }
+  .row-track.active { background: var(--color-chalk); border-left-color: var(--color-chrome); }
+  .row-track .nm { font-size: 13px; font-weight: 500; }
+  .row-track .tm { font-family: var(--font-mono); font-size: 12px; color: var(--color-graphite); }
+  .row-track .tm.none { color: #B9B9B2; }
+
+  .all-tracks {
+    margin: 8px 20px 0; font-family: var(--font-mono); font-size: 10px;
+    letter-spacing: .1em; text-transform: uppercase; color: var(--color-ink-muted);
+    background: none; border: 0; padding: 4px 0; cursor: pointer; text-align: left;
+  }
+  .all-tracks:hover { color: var(--color-graphite); }
+
+  .run-row {
+    display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px;
+    padding: 5px 20px; cursor: pointer;
+    border-left: 2px solid transparent;
+  }
+  .run-row:hover { background: var(--color-chalk); }
+  .run-row.active { background: var(--color-chalk); border-left-color: var(--color-chrome); }
+  .run-row .t { font-family: var(--font-mono); font-size: 12px; }
+  .run-row .t.dim { color: var(--color-ink-muted); }
+  .run-row .tag { font-family: var(--font-mono); font-size: 9px; letter-spacing: .06em; color: var(--color-ink-muted); }
+  .run-row .tag.pb { color: var(--color-graphite); font-weight: 600; }
+  .run-row .tag.cp { color: var(--color-ink-muted); }
+  .run-row .delta { font-family: var(--font-mono); font-size: 10px; color: var(--color-ink-muted); }
+
+  .solver { padding: 0 20px; }
+  .solver .file { font-family: var(--font-mono); font-size: 11px; line-height: 15px; word-break: break-all; }
+  .solver .note { margin-top: 6px; font-size: 11px; line-height: 15px; color: var(--color-ink-muted); }
+  .solver .step { margin-top: 10px; display: grid; gap: 4px; }
+  .solver .step-top { display: flex; justify-content: space-between; font-size: 11px; }
+  .solver .step-top .st { font-family: var(--font-mono); font-size: 9px; letter-spacing: .08em; text-transform: uppercase; color: var(--color-ink-muted); }
+  .solver .bar { height: 2px; background: var(--color-concrete); }
+  .solver .bar > i { display: block; height: 2px; background: var(--color-chrome); }
+  .solver .sub { font-family: var(--font-mono); font-size: 10px; color: var(--color-ink-muted); margin-top: 4px; }
+
+  .splits { padding: 0 20px; }
+  .split-row { display: grid; grid-template-columns: 24px 1fr auto; align-items: center; gap: 8px; padding: 3px 0; }
+  .split-row .k { font-family: var(--font-mono); font-size: 10px; color: var(--color-ink-muted); text-transform: uppercase; }
+  .split-row .v { font-family: var(--font-mono); font-size: 12px; }
+  .split-row .kmh { font-family: var(--font-mono); font-size: 12px; color: var(--color-graphite); }
+  .split-row.active .k, .split-row.active .v, .split-row.active .kmh { color: var(--color-graphite); font-weight: 600; }
+
+  /* ---------------- stage ---------------- */
+  .stage { display: flex; flex-direction: column; min-width: 0; background: var(--color-asphalt); }
+  .stage-head {
+    display: flex; justify-content: space-between; align-items: flex-start;
+    padding: 14px 20px 10px; color: #fff; flex: none;
+    background: var(--color-asphalt);
+    border-bottom: 1px solid #1E222A;
+  }
+  .head-l .eyebrow {
+    font-family: var(--font-mono); font-size: 10px; letter-spacing: .12em;
+    text-transform: uppercase; color: #83868D;
+  }
+  .head-l .file { font-family: var(--font-mono); font-size: 12px; margin-top: 5px; }
+  .head-l .note { font-family: var(--font-mono); font-size: 10px; color: #83868D; margin-top: 3px; }
+  .views { display: flex; gap: 6px; align-items: center; }
+  .views button, .views a.dl-btn {
+    font-family: var(--font-mono); font-size: 10px; letter-spacing: .1em; text-transform: uppercase;
+    background: none; border: 1px solid #2A2E36; color: #83868D; padding: 5px 10px; cursor: pointer;
+    text-decoration: none; display: inline-flex; align-items: center;
+  }
+  .views button.on { background: var(--color-chrome); border-color: var(--color-chrome); color: var(--color-graphite); font-weight: 600; }
+  .views button:hover:not(.on), .views a.dl-btn:hover { color: #fff; border-color: #4A5058; }
+
+  .viewport { position: relative; flex: 1; min-height: 0; }
+  #gl, #map { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+  #map.hidden, #gl.hidden { display: none; }
+
+  .scrim {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 190px; pointer-events: none;
+    background: linear-gradient(to top, rgba(12,13,15,0.92) 0%, rgba(12,13,15,0.55) 42%, rgba(12,13,15,0) 100%);
+  }
+  .speed-block {
+    position: absolute; left: 24px; bottom: 18px; color: #fff; pointer-events: none;
+  }
+  .speed-block .num {
+    font-family: var(--font-mono); font-size: 56px; line-height: 56px; font-weight: 500;
+    letter-spacing: -.02em;
+  }
+  .speed-block .unit { font-family: var(--font-mono); font-size: 9px; letter-spacing: .12em; color: #83868D; text-transform: uppercase; }
+  .speed-block .peak { font-family: var(--font-mono); font-size: 9px; letter-spacing: .08em; color: #6D7178; margin-top: 4px; }
+
+  .stat-block {
+    position: absolute; right: 24px; bottom: 20px; display: flex; gap: 28px; pointer-events: none;
+  }
+  .stat-block div { text-align: right; }
+  .stat-block .k { font-family: var(--font-mono); font-size: 9px; letter-spacing: .12em; text-transform: uppercase; color: #A6ACB8; }
+  .stat-block .v { font-family: var(--font-mono); font-size: 12px; color: #FFFFFF; margin-top: 3px; }
+
+  /* ---------------- car customizer drawer ---------------- */
+  .customizer {
+    position: absolute; top: 14px; right: 16px; width: 248px; z-index: 20;
+    background: rgba(16, 19, 26, 0.92); backdrop-filter: blur(10px);
+    border: 1px solid rgba(255,255,255,0.14); color: #F2F4F8;
+    padding: 12px 14px; font-family: var(--font-mono); font-size: 10px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .customizer.hidden { display: none; }
+  .cust-head {
+    display: flex; justify-content: space-between; align-items: center;
+    text-transform: uppercase; letter-spacing: .12em; color: #9DA4B2;
+    border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 8px;
+  }
+  .cust-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .cust-field { display: flex; flex-direction: column; gap: 4px; }
+  .cust-field label { text-transform: uppercase; letter-spacing: .08em; color: #8E95A4; font-size: 9px; }
+  .color-row {
+    display: flex; align-items: center; gap: 6px;
+    background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12);
+    padding: 3px 6px;
+  }
+  .color-row input[type="color"] {
+    width: 18px; height: 18px; border: 0; padding: 0; background: none; cursor: pointer;
+  }
+  .color-row span { font-size: 10px; color: #E4E7EE; text-transform: uppercase; }
+  .customizer select {
+    width: 100%; background: rgba(255,255,255,0.07); color: #F2F4F8;
+    border: 1px solid rgba(255,255,255,0.14); padding: 5px 6px;
+    font-family: var(--font-mono); font-size: 10px; cursor: pointer;
+  }
+  .customizer select option { background: #141820; color: #F2F4F8; }
+  .cust-actions { display: flex; gap: 6px; padding-top: 4px; }
+  .cust-actions button {
+    flex: 1; background: rgba(255,255,255,0.08); color: #E4E7EE;
+    border: 1px solid rgba(255,255,255,0.15); padding: 5px 6px;
+    font-family: var(--font-mono); font-size: 9px; letter-spacing: .08em;
+    text-transform: uppercase; cursor: pointer;
+  }
+  .cust-actions button:hover { background: var(--color-chrome); color: var(--color-graphite); border-color: var(--color-chrome); }
+
+  /* ---------------- timeline ---------------- */
+  .timeline {
+    flex: none; background: var(--color-paper); border-top: 1px solid var(--color-concrete);
+    height: 222px; display: flex; flex-direction: column;
+  }
+  .tl-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 20px 6px;
+  }
+  .tl-head .k {
+    font-family: var(--font-mono); font-size: 10px; letter-spacing: .12em;
+    text-transform: uppercase; color: var(--color-ink-muted);
+  }
+  .tl-head .k b { color: var(--color-graphite); font-weight: 600; }
+  .transport { display: flex; align-items: center; gap: 10px; }
+  .transport button {
+    background: none; border: 0; padding: 2px; cursor: pointer; color: var(--color-graphite);
+    display: grid; place-items: center;
+  }
+  .transport button.play { background: var(--color-graphite); color: #fff; width: 26px; height: 26px; }
+  .transport button svg { width: 12px; height: 12px; }
+  .readout { font-family: var(--font-mono); font-size: 11px; color: var(--color-graphite); }
+  .readout .dim { color: var(--color-ink-muted); }
+  .rate {
+    font-family: var(--font-mono); font-size: 10px; border: 1px solid var(--color-concrete);
+    background: var(--color-paper); color: var(--color-graphite); padding: 2px 4px; cursor: pointer;
+  }
+  #tl { flex: 1; width: 100%; display: block; cursor: crosshair; min-height: 0; }
+  .empty { padding: 24px; font-family: var(--font-mono); font-size: 11px; color: var(--color-ink-muted); }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <div class="sec">
+      <div class="sec-head"><span>Tracks</span><span class="count" id="trackCount">—</span></div>
+      <div class="track-scroll"><div id="tracks"></div></div>
+      <button class="all-tracks" id="allTracks">All 17 tracks</button>
+    </div>
+    <div class="sec scroll" style="flex: 1">
+      <div class="sec-head"><span>Replays</span><span class="count" id="runCount">—</span></div>
+      <div id="runs"></div>
+    </div>
+    <div class="sec">
+      <div class="sec-head"><span>Solver</span></div>
+      <div class="solver" id="solver"></div>
+    </div>
+    <div class="sec">
+      <div class="sec-head"><span>Splits</span><span class="count">km/h</span></div>
+      <div class="splits" id="splits"></div>
+    </div>
+  </aside>
+
+  <main class="stage">
+    <div class="stage-head">
+      <div class="head-l">
+        <div class="eyebrow">Replay · Frame <span id="headFrame">0</span> — <span id="headFrames">0</span></div>
+        <div class="file" id="headFile">—</div>
+        <div class="note" id="headNote"></div>
+      </div>
+      <div class="views">
+        <button data-view="top">Top</button>
+        <button data-view="chase" class="on">Chase</button>
+        <button data-view="orbit">Orbit</button>
+        <button data-view="ghost" class="on">Ghost</button>
+        <button id="carCustBtn" type="button">Car</button>
+        <a id="dlReplayBtn" class="dl-btn" href="#" download>↓ .replay</a>
+      </div>
+    </div>
+
+    <div class="viewport">
+      <canvas id="map" class="hidden"></canvas>
+      <canvas id="gl"></canvas>
+      <div class="customizer hidden" id="customizer">
+        <div class="cust-head">
+          <span>Car Build</span>
+          <span style="color:#FFC300">exterminator_rat</span>
+        </div>
+        <div class="cust-grid">
+          <div class="cust-field">
+            <label>Primary</label>
+            <div class="color-row"><input type="color" id="cPrimary" value="#001bff"><span id="cPrimaryHex">#001BFF</span></div>
+          </div>
+          <div class="cust-field">
+            <label>Secondary</label>
+            <div class="color-row"><input type="color" id="cSecondary" value="#000000"><span id="cSecondaryHex">#000000</span></div>
+          </div>
+          <div class="cust-field">
+            <label>Frame</label>
+            <div class="color-row"><input type="color" id="cFrame" value="#000000"><span id="cFrameHex">#000000</span></div>
+          </div>
+          <div class="cust-field">
+            <label>Rims</label>
+            <div class="color-row"><input type="color" id="cRims" value="#001bff"><span id="cRimsHex">#001BFF</span></div>
+          </div>
+        </div>
+        <div class="cust-field">
+          <label>Pattern</label>
+          <select id="cPattern">
+            <option value="gradient" selected>Gradient (Default)</option>
+            <option value="none">Solid</option>
+            <option value="stripe">Center Stripe</option>
+            <option value="double_stripe">Double Stripe</option>
+            <option value="triple_stripe">Triple Stripe</option>
+            <option value="half">Half Split</option>
+            <option value="edge">Side Edge</option>
+            <option value="arrow">Arrow</option>
+            <option value="diamonds">Diamonds</option>
+            <option value="zigzag">Zigzag</option>
+            <option value="outline">Outline</option>
+          </select>
+        </div>
+        <div class="cust-grid">
+          <div class="cust-field">
+            <label>Rim Model</label>
+            <select id="cRimModel">
+              <option value="0">Wheel 0</option>
+              <option value="1">Wheel 1</option>
+              <option value="2">Wheel 2</option>
+              <option value="3">Wheel 3</option>
+              <option value="4">Wheel 4</option>
+              <option value="5" selected>Wheel 5 (Dish)</option>
+              <option value="6">Wheel 6</option>
+              <option value="7">Wheel 7</option>
+              <option value="8">Wheel 8</option>
+              <option value="9">Wheel 9</option>
+              <option value="10">Wheel 10</option>
+              <option value="11">Wheel 11</option>
+            </select>
+          </div>
+          <div class="cust-field">
+            <label>Exhaust</label>
+            <select id="cExhaust">
+              <option value="0">Exhaust 0 (Dual)</option>
+              <option value="1">Exhaust 1 (Side)</option>
+              <option value="2" selected>Exhaust 2 (Triple)</option>
+              <option value="3">Exhaust 3 (Quad)</option>
+              <option value="4">Exhaust 4 (Single)</option>
+              <option value="5">Exhaust 5 (Wide)</option>
+              <option value="6">Exhaust 6 (Mini)</option>
+              <option value="7">Exhaust 7 (Twin)</option>
+            </select>
+          </div>
+        </div>
+        <div class="cust-actions">
+          <button id="cReset" type="button">Default</button>
+          <button id="cRandom" type="button">Random</button>
+        </div>
+      </div>
+      <div class="scrim"></div>
+      <div class="speed-block">
+        <div class="num" id="speedNum">0.0</div>
+        <div class="unit">km/h</div>
+        <div class="peak" id="speedPeak">peak —</div>
+      </div>
+      <div class="stat-block">
+        <div><div class="k">Slip</div><div class="v" id="statSlip">—</div></div>
+        <div><div class="k">Steer</div><div class="v" id="statSteer">—</div></div>
+        <div><div class="k">Contact</div><div class="v" id="statContact">—</div></div>
+      </div>
+    </div>
+
+    <div class="timeline">
+      <div class="tl-head">
+        <div class="k">Input timeline · 1 ms · <b>24-bit toggle coded</b></div>
+        <div class="transport">
+          <button id="prevCp" aria-label="Previous checkpoint"><svg viewBox="0 0 12 12" fill="currentColor"><path d="M2 2h1.6v8H2zM10 2.4v7.2L4.6 6z"/></svg></button>
+          <button class="play" id="play" aria-label="Play"><svg viewBox="0 0 12 12" fill="currentColor"><path id="playIcon" d="M3 1.5v9L10.5 6z"/></svg></button>
+          <button id="nextCp" aria-label="Next checkpoint"><svg viewBox="0 0 12 12" fill="currentColor"><path d="M8.4 2H10v8H8.4zM2 2.4v7.2L7.4 6z"/></svg></button>
+          <span class="readout"><span id="tNow">0.000</span><span class="dim"> / <span id="tTotal">—</span> s</span> <span class="dim">F <span id="fNow">0</span></span></span>
+          <select class="rate" id="rate">
+            <option value="0.25">0.25×</option>
+            <option value="0.5">0.5×</option>
+            <option value="1" selected>1×</option>
+            <option value="2">2×</option>
+          </select>
+        </div>
+      </div>
+      <canvas id="tl"></canvas>
+    </div>
+  </main>
+</div>
+<script type="module" src="./app.js"></script>
+</body>
+</html>
