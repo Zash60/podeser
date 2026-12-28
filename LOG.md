@@ -583,3 +583,6 @@ node -e "const { createSim } = require('./scripts/custom/sim.cjs'); ..." TRACK=s
 - Versão nova porque o PML cacheia o código por versão (IndexedDB).
 - **Pendente:** slow motion, TAS playback e "Wait for me" não funcionam (mixins type 0 ignorados no sim worker; falta postMessage página → worker; não usar INSERT com as âncoras atuais).
 - **Pendente:** confirmar no aparelho se o botão Load funciona.
+
+## Mod TAS Mobile — 1.0.3
+- Botões de toque (◀ ▶ ▲ ▼ CP ↺) enviam keydown/keyup (`e.code`) em `window`; painel recolhido no botão "TAS". Testado só em jsdom.
