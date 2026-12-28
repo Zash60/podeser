@@ -12,8 +12,11 @@
  * Uses PML registerSimWorkerMixin to patch simulation_worker.bundle.js.
  */
 
-class PolyTrackTASMobile {
+import { PolyMod } from "https://cdn.polymodloader.com/cb/PolyTrackMods/PolyModLoader/0.6.3/PolyTypes.js";
+
+class PolyTrackTASMobile extends PolyMod {
   constructor() {
+    super();
     this.loaded = false;
     this.modBaseUrl = "";
     this.latestSaved = false;
@@ -25,7 +28,6 @@ class PolyTrackTASMobile {
     this.tasIdx = 0;
     this.ghost = null; // {name, time, keys: {W:[],A:[],S:[],D:[]}}
     this.waitOn = false;
-    this.raceMs = 0;
 
     // PML instance reference
     this.pml = null;
