@@ -1,0 +1,8 @@
+{
+  "name": "PolyTrack TAS Mobile",
+  "latest": {
+    "0.6.3": "1.0.0"
+  },
+  "description": "TAS player/recorder with slow motion, frame-exact playback, and ghost leaderboard runs for PolyTrack mobile (PML). Port of polytrack-tas (wjairplane).",
+  "author": "port from polytrack-tas by wjairplane"
+}
