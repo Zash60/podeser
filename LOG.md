@@ -591,3 +591,6 @@ node -e "const { createSim } = require('./scripts/custom/sim.cjs'); ..." TRACK=s
 - Slow motion: mixins INSERT no sim worker (escala o relógio e o frame do input), controlados por BroadcastChannel. Só registra se os tokens existirem.
 - Upload ao leaderboard/verifyRecordings (kodub) bloqueado enquanto o mod está carregado. Sem o mod, um record local salvo ainda pode ser reenviado.
 - "Wait for me" removido do painel (não funcionava). Testado só em Node, não no app.
+
+## Mod TAS Mobile — 1.0.7
+- Botão "Meu replay": lista e copia os replays dos recordes pessoais salvos no aparelho (chaves `*_record_*`). Testado só em jsdom.
