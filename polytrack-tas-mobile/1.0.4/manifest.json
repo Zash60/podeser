@@ -1,0 +1,10 @@
+{
+  "polymod": {
+    "name": "PolyTrack TAS Mobile",
+    "id": "tas-mobile",
+    "author": "port from polytrack-tas by wjairplane",
+    "targets": ["0.6.3"],
+    "main": "main.mod.js"
+  },
+  "dependencies": []
+}
