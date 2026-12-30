@@ -101,11 +101,22 @@ def save_ckpt(path, model, optimizer, obs_rms, ret_rms, global_step, best_finish
 
 def train(cfg: Cfg):
     np.random.seed(cfg.seed); torch.manual_seed(cfg.seed)
-    torch.set_num_threads(2)
+    # 1 thread: batches are tiny (mb128, infer b4); 2 threads spin/contend and
+    # measured ~26% slower on the update phase, ~40% on rollout inference.
+    torch.set_num_threads(1)
+    try: torch.set_num_interop_threads(1)
+    except RuntimeError: pass
     run_dir = Path(cfg.run_dir); replay_dir = run_dir / "replays"
     run_dir.mkdir(parents=True, exist_ok=True); replay_dir.mkdir(parents=True, exist_ok=True)
     metrics_path = run_dir / "metrics.jsonl"
-    track_code = (_REPO_ROOT / "track.txt").read_text().strip()
+    _track_file = Path(cfg.track)
+    track_code = _track_file.read_text().strip() if _track_file.exists() else ""
+    route_total_m = 0.0
+    try:
+        _route = json.loads(Path(cfg.route).read_text())
+        route_total_m = float(_route["cumLen"][-1]) if _route.get("cumLen") else 0.0
+    except Exception:
+        pass
 
     model = ActorCritic(OBS_DIM, NUM_ACTIONS, hidden_dim=cfg.hidden_dim,
                         use_layer_norm=True, activation="silu")
@@ -120,7 +131,7 @@ def train(cfg: Cfg):
                 head.bias[a] += cfg.gas_bias
             head.bias[1] += 0.5  # plain gas slightly preferred over drift combos
         print(f"gas-bias init: +{cfg.gas_bias} to up-actions", flush=True)
-    optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr, eps=1e-5)
+    optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr, eps=1e-5, fused=True)
     obs_rms = RunningMeanStd((OBS_DIM,)); ret_rms = RunningMeanStd(())
     global_step = 0; best_finish_frames = None; best_progress_m = 0.0
 
@@ -128,6 +139,7 @@ def train(cfg: Cfg):
         ckpt = torch.load(cfg.resume, map_location="cpu", weights_only=False)
         model.load_state_dict(ckpt["model_state_dict"])
         optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+        for g in optimizer.param_groups: g["fused"] = True  # load_state_dict resets it
         obs_rms.load_state_dict(ckpt["obs_rms"]); ret_rms.load_state_dict(ckpt["ret_rms"])
         global_step = int(ckpt.get("global_step", 0))
         best_finish_frames = ckpt.get("best_finish_frames")
@@ -170,8 +182,14 @@ def train(cfg: Cfg):
             prob = cfg.wr_prefix_prob_end if total_finishes >= 10 else \
                 cfg.wr_prefix_prob - (cfg.wr_prefix_prob - cfg.wr_prefix_prob_end) * (total_finishes / 10.0)
             if np.random.random() < prob:
-                # bias resets toward the later (harder) part of the WR lap
-                until = int((np.random.random() ** 0.5) * wr_max_frame)
+                # bias resets toward the later (harder) part of the WR lap;
+                # optional window via env (Koi fix: focar resets no trecho
+                # estreito 277-372m, frames ~0.30-0.85 do WR)
+                import os as _os
+                lo = float(_os.environ.get("WR_PREFIX_LO", "0"))
+                hi = float(_os.environ.get("WR_PREFIX_HI", "1"))
+                frac = lo + (hi - lo) * (np.random.random() ** 0.5)
+                until = int(frac * wr_max_frame)
                 return ("toggles", wr_toggles, max(1, until))
         if len(best_full_actions) < 10: return None
         prob = cfg.prefix_prob_end if total_finishes >= 10 else \
@@ -236,28 +254,39 @@ def train(cfg: Cfg):
                             if info["has_finished"] and info["finish_frames"] is not None:
                                 upd_fin += 1; total_finishes += 1
                                 ff = int(info["finish_frames"])
+                                # Acumula TODO finish (2026-12-29, pedido do Zash):
+                                # dataset p/ treinar em cima depois (imitation/IQN seed).
+                                _rs = info.get("replay", "")
+                                if _rs:
+                                    (replay_dir / f"fin_{ff}ms_step{global_step}.replay").write_text(_rs)
+                                    with open(run_dir / "finishes.jsonl", "a") as _f:
+                                        _f.write(json.dumps({"step": global_step, "finish_ms": ff}) + "\n")
                                 if best_finish_frames is None or ff < best_finish_frames:
                                     best_finish_frames = ff; best_full_actions = list(env_actions[i])
                                     replay_str = info.get("replay", "")
                                     if replay_str:
                                         (replay_dir / f"pb_{ff/1000:.3f}s_step{global_step}.replay").write_text(replay_str)
+                                        (run_dir / "best_agent.replay").write_text(replay_str)
                                     maybe_write_best_json(env_actions[i], ff, replay_str)
                                     save_ckpt(run_dir/"best_model.pt", model, optimizer, obs_rms, ret_rms, global_step, best_finish_frames, best_progress_m, cfg)
                                     print(f"NEW PB {ff/1000:.3f}s @ step {global_step:,}", flush=True)
                         env_actions[i] = []
-            # GAE
+            # GAE (numpy loop: ~3x faster than tiny torch ops, same math)
             with torch.no_grad():
                 next_value = model.get_value(next_obs)
-                advantages = torch.zeros_like(rew_buf); lastgaelam = torch.zeros(cfg.num_envs)
-                for t in reversed(range(cfg.rollout_steps)):
-                    if t == cfg.rollout_steps - 1:
-                        nonterm = 1.0 - next_done; nv = next_value
-                    else:
-                        nonterm = 1.0 - done_buf[t+1]; nv = val_buf[t+1]
-                    delta = rew_buf[t] + cfg.gamma * nv * nonterm - val_buf[t]
-                    lastgaelam = delta + cfg.gamma * cfg.gae_lambda * nonterm * lastgaelam
-                    advantages[t] = lastgaelam
-                returns = advantages + val_buf
+            rew_n, val_n, done_n = rew_buf.numpy(), val_buf.numpy(), done_buf.numpy()
+            nd_n, nv_n = next_done.numpy(), next_value.numpy()
+            adv_n = np.zeros_like(rew_n); lastgaelam = np.zeros(cfg.num_envs, dtype=np.float32)
+            for t in reversed(range(cfg.rollout_steps)):
+                if t == cfg.rollout_steps - 1:
+                    nonterm = 1.0 - nd_n; nv = nv_n
+                else:
+                    nonterm = 1.0 - done_n[t+1]; nv = val_n[t+1]
+                delta = rew_n[t] + cfg.gamma * nv * nonterm - val_n[t]
+                lastgaelam = delta + cfg.gamma * cfg.gae_lambda * nonterm * lastgaelam
+                adv_n[t] = lastgaelam
+            advantages = torch.as_tensor(adv_n)
+            returns = advantages + val_buf
             b_obs = obs_buf.reshape(-1, OBS_DIM); b_logp = logp_buf.reshape(-1)
             b_act = act_buf.reshape(-1); b_adv = advantages.reshape(-1)
             b_ret = returns.reshape(-1); b_val = val_buf.reshape(-1)
@@ -268,7 +297,6 @@ def train(cfg: Cfg):
                     mb = b_inds[st0:st0+minibatch_size]
                     _, newlogp, entropy, newval = model.get_action_and_value(b_obs[mb], b_act[mb])
                     logratio = newlogp - b_logp[mb]; ratio = logratio.exp()
-                    with torch.no_grad(): last_kl = float(((ratio-1.0)-logratio).mean().item())
                     mb_adv = b_adv[mb]; mb_adv = (mb_adv-mb_adv.mean())/(mb_adv.std()+1e-8)
                     pg = torch.max(-mb_adv*ratio, -mb_adv*torch.clamp(ratio, 1-cfg.clip_coef, 1+cfg.clip_coef)).mean()
                     v_un = (newval-b_ret[mb])**2
@@ -277,11 +305,16 @@ def train(cfg: Cfg):
                     loss = pg - ent_coef*entropy.mean() + cfg.vf_coef*v_loss
                     optimizer.zero_grad(); loss.backward()
                     nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm); optimizer.step()
-                    last_ent = float(entropy.mean().item()); last_vl = float(v_loss.item())
+                    if st0 + minibatch_size >= batch_size:  # logging/KL-stop use last minibatch only
+                        with torch.no_grad(): last_kl = float(((ratio-1.0)-logratio).mean().item())
+                        last_ent = float(entropy.mean().item()); last_vl = float(v_loss.item())
                 if last_kl > 0.03: break
             elapsed = time.perf_counter() - t_start
             sps = global_step / max(elapsed, 1e-6)
-            rec = {"update": update, "step": global_step, "sps": round(sps,1),
+            rec = {"ts": round(time.time(), 1), "update": update, "step": global_step, "sps": round(sps,1),
+                   "route_total_m": round(route_total_m, 1),
+                   "best_progress_pct": round(100.0 * best_progress_m / route_total_m, 2) if route_total_m else None,
+                   "best_finish_frames": best_finish_frames,
                    "mean_ep_return": round(float(np.mean(recent_ret)) if recent_ret else 0.0,2),
                    "mean_max_prog_m": round(float(np.mean(recent_prog)) if recent_prog else 0.0,1),
                    "best_progress_m": round(best_progress_m,1),
@@ -290,6 +323,9 @@ def train(cfg: Cfg):
                    "best_finish_s": None if best_finish_frames is None else round(best_finish_frames/1000,3),
                    "entropy": round(last_ent,3), "kl": round(last_kl,4), "vloss": round(last_vl,3)}
             with metrics_path.open("a") as f: f.write(json.dumps(rec)+"\n")
+            (run_dir / "status.json").write_text(json.dumps(
+                {**rec, "track": str(cfg.track), "total_steps": cfg.total_steps,
+                 "num_updates": num_updates, "wr_replay": cfg.wr_replay}))
             if update == 1 or update % 5 == 0 or update == num_updates:
                 pb = f"{best_finish_frames/1000:.3f}s" if best_finish_frames is not None else "--"
                 print(f"[upd {update}/{num_updates}] step={global_step:,} sps={sps:.0f} ret={rec['mean_ep_return']:.1f} "
