@@ -102,7 +102,7 @@ class CustomVecEnv:
         self._workers = [_Handle(track_path, max_frames, route_path) for _ in range(self.num_envs)]
         self.is_prefix = np.zeros(self.num_envs, dtype=bool)
 
-    def _reset_one(self, i, prefix_actions=None):
+    def _send_reset(self, i, prefix_actions=None):
         w = self._workers[i]
         if prefix_actions is not None and isinstance(prefix_actions, tuple) and prefix_actions and prefix_actions[0] == "toggles":
             _, toggles, until = prefix_actions
@@ -114,7 +114,10 @@ class CustomVecEnv:
             w.send_reset_toggles(toggles, until); self.is_prefix[i] = True
         else:
             w.send_reset(); self.is_prefix[i] = False
-        return w.recv_reset()
+
+    def _reset_one(self, i, prefix_actions=None):
+        self._send_reset(i, prefix_actions)
+        return self._workers[i].recv_reset()
 
     def reset(self) -> np.ndarray:
         return np.stack([self._reset_one(i) for i in range(self.num_envs)], axis=0)
@@ -134,9 +137,13 @@ class CustomVecEnv:
             if term or trunc:
                 reset_idx.append(i)
             infos.append(info)
+        # Send all resets first so prefix replays run in parallel across workers
+        # (a WR-prefix reset re-simulates up to ~20k frames in the worker).
         for i in reset_idx:
             pa = prefix_sampler(i) if prefix_sampler else None
-            obs_list[i] = self._reset_one(i, pa)
+            self._send_reset(i, pa)
+        for i in reset_idx:
+            obs_list[i] = self._workers[i].recv_reset()
         return np.stack(obs_list, axis=0), rewards, terminateds, truncateds, infos
 
     def export_replay(self, env_idx: int) -> str:
