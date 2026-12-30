@@ -119,14 +119,38 @@ if (process.env.MP_BF_WORKER === "1") {
     if (sim.mod.HEAPU8.buffer !== dv.buffer) dv = new DataView(sim.mod.HEAPU8.buffer);
   };
 
-  function projectRoute(x, y, z) {
-    let best = 0, bd2 = Infinity;
-    for (let i = 0; i < routePts.length; i++) {
+  function projectRoute(x, y, z, hint = -1) {
+    // janela local ao redor do ultimo indice (progresso e quase monotonico);
+    // fallback p/ busca completa se o melhor cair na borda ou longe da rota.
+    let lo = 0, hi = routePts.length;
+    if (hint >= 0) { lo = Math.max(0, hint - 40); hi = Math.min(routePts.length, hint + 160); }
+    let best = lo, bd2 = Infinity;
+    for (let i = lo; i < hi; i++) {
       const p = routePts[i];
       const d2 = (p[0] - x) ** 2 + (p[1] - y) ** 2 + (p[2] - z) ** 2;
       if (d2 < bd2) { bd2 = d2; best = i; }
     }
-    return { prog: routeCum[best], dist: Math.sqrt(bd2) };
+    if (hint >= 0 && (best === lo || best === hi - 1 || bd2 > 2500)) {
+      lo = 0; hi = routePts.length; best = 0; bd2 = Infinity;
+      for (let i = 0; i < hi; i++) {
+        const p = routePts[i];
+        const d2 = (p[0] - x) ** 2 + (p[1] - y) ** 2 + (p[2] - z) ** 2;
+        if (d2 < bd2) { bd2 = d2; best = i; }
+      }
+    }
+    return { prog: routeCum[best], dist: Math.sqrt(bd2), idx: best };
+  }
+  const routeTotal = routeCum ? routeCum[routeCum.length - 1] : 0;
+  // curva de ritmo do seed/best (frame->prog), enviada pelo orquestrador
+  let paceCurve = null; // {frames:[], progs:[]}
+  function paceProgAt(f) {
+    const { frames, progs } = paceCurve;
+    if (f <= frames[0]) return progs[0];
+    let lo = 0, hi = frames.length - 1;
+    if (f >= frames[hi]) return progs[hi];
+    while (hi - lo > 1) { const mid = (lo + hi) >>> 1; if (frames[mid] <= f) lo = mid; else hi = mid; }
+    const t = (f - frames[lo]) / Math.max(1, frames[hi] - frames[lo]);
+    return progs[lo] + t * (progs[hi] - progs[lo]);
   }
 
   // ---- cadeias de snapshots: snap0 compartilhado + deltas esparos por cadeia ----
@@ -208,7 +232,7 @@ if (process.env.MP_BF_WORKER === "1") {
     events.sort((a, b) => a - b);
     let ei = 0, f = startFrame;
     let maxImp = 0, lowSpeedRun = 0, impSinceSample = 0;
-    let lastProgF = startFrame, bestProg = -1;
+    let lastProgF = startFrame, bestProg = -1, routeHint = -1;
     const useRoute = opt.checkRoute && routePts;
     const routeEvery = opt.routeEvery ?? 200;
     const samples = opt.sampleEvery ? [] : null;
@@ -250,9 +274,34 @@ if (process.env.MP_BF_WORKER === "1") {
           const x = dv.getFloat32(ptr + 14, true);
           const y = dv.getFloat32(ptr + 18, true);
           const z = dv.getFloat32(ptr + 22, true);
-          const pr = projectRoute(x, y, z);
+          const pr = projectRoute(x, y, z, routeHint);
+          routeHint = pr.idx;
           if (pr.dist > maxRouteDist) {
             return withSamples({ finished: false, finishFrames: null, frame: f, maxImp, dead: "offroute", dist: pr.dist });
+          }
+          // Cortes de ritmo (2026-12-29, agressivos calibrados — nunca cortam
+          // vencedor): seed Frigid Tombs media 65,6 m/s, restante ~72-85 m/s,
+          // ganhos observados por rodada sao de ms (deficit de vencedor ~0).
+          // a) velocidade media necessaria > 88 m/s (margem 25m): acima de
+          //    qualquer trecho sustentado do seed;
+          // b) deficit vs curva do seed > 15m + 5 m/s * tempo restante:
+          //    recuperar exige >5 m/s sustentado sobre o seed (~7% mais
+          //    rapido) — mutacao local nunca fez isso; margem antiga era
+          //    60m + 20 m/s (ex. aos 10s: 281m -> 70m; aos 18s: 121m -> 30m).
+          // So fases de volta inteira (sem targetProg); segmento/splice e
+          // verify nao sao cortados por (b).
+          {
+            const remainSec = (limitFrame - f) / 1000;
+            const target = opt.targetProg !== undefined ? opt.targetProg : routeTotal;
+            if (remainSec > 0 && (target - pr.prog - 25) / remainSec > 88) {
+              return withSamples({ finished: false, finishFrames: null, frame: f, maxImp, dead: "pace", prog: pr.prog });
+            }
+            if (paceCurve && opt.targetProg === undefined && f > 2000) {
+              const deficit = paceProgAt(f) - pr.prog;
+              if (deficit > 15 + 5 * remainSec) {
+                return withSamples({ finished: false, finishFrames: null, frame: f, maxImp, dead: "pace", prog: pr.prog });
+              }
+            }
           }
           if (pr.prog > bestProg + 0.5) { bestProg = pr.prog; lastProgF = f; }
           else if (f - lastProgF > 1500 && f > 2600) {
@@ -269,7 +318,7 @@ if (process.env.MP_BF_WORKER === "1") {
         if (samples && f % opt.sampleEvery === 0) {
           const st = parseCarState(new Uint8Array(heap.buffer, ptr, 227));
           let pr = { prog: -1, dist: -1 };
-          if (routePts) pr = projectRoute(st.position.x, st.position.y, st.position.z);
+          if (routePts) { pr = projectRoute(st.position.x, st.position.y, st.position.z, routeHint); routeHint = pr.idx; }
           samples.push({ f, sp: st.speedKmh, x: st.position.x, y: st.position.y, z: st.position.z, prog: pr.prog, dist: pr.dist, imp: impSinceSample });
           impSinceSample = 0;
         }
@@ -285,6 +334,7 @@ if (process.env.MP_BF_WORKER === "1") {
         const ff = buildChain(msg.name || "best", msg.toggles, msg.snap);
         process.send({ type: "res", id: msg.id, ok: true, finishFrames: ff });
       } else if (msg.type === "eval") {
+        if (msg.pace) paceCurve = msg.pace;
         const results = [];
         for (const cand of msg.cands) {
           const cname = cand.chain || "best";
@@ -298,7 +348,7 @@ if (process.env.MP_BF_WORKER === "1") {
             simulate(cand.toggles, rb, cand.horizon, {
               checkRoute: true,
               targetProg: cand.targetProg,
-              routeEvery: cand.targetProg !== undefined ? 50 : 200,
+              routeEvery: cand.targetProg !== undefined ? 50 : 100,
               maxRouteDist: msg.maxRouteDist,
             })
           );
@@ -437,7 +487,10 @@ if (process.env.MP_BF_WORKER === "1") {
     const rs = await Promise.all(
       workers.map((w, wi) =>
         chunks[wi].length
-          ? rpc(w, { type: "eval", cands: chunks[wi].map((i) => jobs[i]), maxRouteDist: MAX_ROUTE_DIST })
+          ? rpc(w, { type: "eval", cands: chunks[wi].map((i) => jobs[i]), maxRouteDist: MAX_ROUTE_DIST,
+              pace: seedSamples && seedSamples.length > 2
+                ? { frames: seedSamples.map((x) => x.f), progs: seedSamples.map((x) => x.prog) }
+                : null })
           : Promise.resolve({ results: [] })
       )
     );
@@ -655,7 +708,7 @@ if (process.env.MP_BF_WORKER === "1") {
       const maxDiff = Math.max(8, Math.round(8 + 142 * (cyc < 0.5 ? cyc * 2 : (1 - cyc) * 2)));
       const jobs = [];
       const cands = [];
-      const target = N_PROCS * 4;
+      const target = N_PROCS * 2;
       let guard = 0;
       while (jobs.length < target && guard++ < target * 6) {
         const c = mutate(best, w0, w1, maxDiff);
@@ -751,7 +804,7 @@ if (process.env.MP_BF_WORKER === "1") {
         iter++;
         const jobs = [], cands = [];
         let guard = 0;
-        while (jobs.length < N_PROCS * 3 && guard++ < N_PROCS * 12) {
+        while (jobs.length < N_PROCS * 2 && guard++ < N_PROCS * 12) {
           const parent = beam.length ? pick(beam).toggles : line;
           const c = mutate(parent, win0, win1, maxDiff);
           if (!c) continue;
