@@ -53,6 +53,22 @@ const TOTAL = route.totalLength;
 const FINISH_POS = route.finishPos;
 const SPACING = route.spacing || 2.0;
 
+// Reward v3 pace curve (2026-12-29): progresso_m -> tempo_s do replay BF
+// 21.027s (inputs2/pace_21027.json, gerado simulando o replay). Opcional:
+// sem o arquivo ao lado da rota, o termo de ritmo fica desligado.
+const PACE_PATH = process.env.PACE_PATH || path.join(path.dirname(path.resolve(ROUTE_PATH)), "pace_21027.json");
+const PACE = fs.existsSync(PACE_PATH) ? JSON.parse(fs.readFileSync(PACE_PATH, "utf8")).points : null;
+const PACE_WEIGHT = Number(process.env.PACE_WEIGHT ?? 25.0); // 2026-12-29: 60->25; env override (Koi: 10, pace empurrava crash na fita estreita)
+function paceTimeAt(progress) {
+  if (!PACE) return 0;
+  if (progress <= PACE[0][0]) return PACE[0][1];
+  let lo = 0, hi = PACE.length - 1;
+  if (progress >= PACE[hi][0]) return PACE[hi][1];
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (PACE[mid][0] <= progress) lo = mid; else hi = mid; }
+  const [p0, t0] = PACE[lo], [p1, t1] = PACE[hi];
+  return t0 + (t1 - t0) * ((progress - p0) / Math.max(1e-9, p1 - p0));
+}
+
 function project(x, y, z, hint) {
   const lo = Math.max(0, hint - 15), hi = Math.min(PTS.length - 1, hint + 60);
   let best = lo, bd2 = Infinity;
@@ -93,6 +109,13 @@ let prevQuat = { ...track.startTransform.quaternion };
 let prevAction = ACTIONS[0];
 let hintIdx = 0, prevProgress = 0, maxProgress = 0, noProgressFrames = 0, flippedFrames = 0;
 let isPrefixEpisode = false;
+let prevPaceAdv = 0; // vantagem de ritmo (s) no step anterior; baseline no reset
+function paceAdvantage() {
+  // maxProgress (não progress): andar pra trás/círculo não farma; parado, a
+  // vantagem cai 1s por segundo. Delta telescópico = potential shaping.
+  return paceTimeAt(maxProgress) - (state0?.frames ?? 0) / 1000.0;
+}
+function initPaceBaseline() { prevPaceAdv = PACE ? paceAdvantage() : 0; }
 
 const obsBuf = new Float32Array(OBS_DIM);
 const stepBuf = Buffer.allocUnsafe(OBS_DIM*4 + STEP_META_BYTES);
@@ -172,6 +195,7 @@ function doReset() {
   const proj = project(state0.position.x, state0.position.y, state0.position.z, 0);
   hintIdx = proj.index; prevProgress = proj.progress; maxProgress = proj.progress;
   prevPos = { ...state0.position }; prevQuat = { ...state0.quaternion };
+  initPaceBaseline();
   fillObs(state0, proj, 0, resetF32);
   process.stdout.write(resetBuf);
 }
@@ -191,6 +215,7 @@ function doResetPrefix(substeps, actionIds) {
     prevAction = ctrl; prevProgress = proj.progress;
     if (r.st.hasFinished || r.st.frames >= MAX_FRAMES) break;
   }
+  initPaceBaseline();
   fillObs(state0, proj, dtSec, resetF32);
   prevPos = { ...state0.position }; prevQuat = { ...state0.quaternion };
   process.stdout.write(resetBuf);
@@ -208,6 +233,7 @@ function doResetToggles(toggles, untilFrame) {
     hintIdx = cachedToggle.hintIdx; prevProgress = cachedToggle.prevProgress;
     maxProgress = cachedToggle.maxProgress; noProgressFrames = cachedToggle.noProgressFrames;
     flippedFrames = cachedToggle.flippedFrames; isPrefixEpisode = cachedToggle.isPrefixEpisode;
+    prevPaceAdv = cachedToggle.prevPaceAdv;
     state0 = cachedToggle.state0;
     process.stdout.write(cachedToggle.obsBuf);
     return;
@@ -234,12 +260,13 @@ function doResetToggles(toggles, untilFrame) {
     prevAction = ctrl; prevProgress = proj.progress; f = r.st.frames;
     if (r.st.hasFinished || r.st.frames >= MAX_FRAMES) break;
   }
+  initPaceBaseline();
   fillObs(state0, proj, dtSec, resetF32);
   prevPos = { ...state0.position }; prevQuat = { ...state0.quaternion };
   cachedToggle = {
     key, snap: sim.snapshot(), obsBuf: Buffer.from(resetBuf), recorder: recorder.clone(),
     prevAction: { ...prevAction }, prevPos: { ...prevPos }, prevQuat: { ...prevQuat },
-    hintIdx, prevProgress, maxProgress, noProgressFrames, flippedFrames, isPrefixEpisode,
+    hintIdx, prevProgress, maxProgress, noProgressFrames, flippedFrames, isPrefixEpisode, prevPaceAdv,
     state0,
   };
   process.stdout.write(resetBuf);
@@ -252,11 +279,33 @@ function doStep(actionId, substeps) {
   const dtSec = st.actualTicks / 1000.0;
   const deltaProgress = proj.progress - prevProgBefore;
   const deltaMax = Math.max(0, maxProgress - maxBefore);
+  // Reward v2 (2026-12-29, foco em velocidade pós-primeiro-finish 29.708s):
+  // progresso total da rota ~2070 (1.5 * 1379.9m) mantido p/ resume compatível.
+  // Tempo: -8/s (era -1) e finish com slope 60/s ancorado no PB atual
+  // (1400 em 29.708s ≈ bônus antigo; 1921 em 21.027s). Diferença 29.7->21.0s
+  // vale ~70 (tempo) + ~522 (finish) ≈ 592, ~29% do progresso total — antes
+  // valia ~96. Sem bônus de velocidade solto (hacking); deltaProgress assinado
+  // + deltaMax só em recorde impedem farmar andando em círculo.
   let reward = 0;
   reward += 1.0 * deltaProgress;
   reward += 0.5 * deltaMax;
-  reward -= 1.0 * dtSec; // time penalty: 1.0 per sim-second
-  if (st.maxImpulse > 2.0) reward -= 0.05 * Math.min(st.maxImpulse, 20.0);
+  reward -= 8.0 * dtSec; // time penalty: 8.0 per sim-second
+  // Reward v3 (2026-12-29): ritmo vs BF 21.027s. Vantagem A = tempo que o BF
+  // levou até maxProgress - tempo atual; termo = 60 * delta(A) por step
+  // (potential shaping, telescópico). No ritmo do BF delta=0; no ritmo do PB
+  // 25.046s o termo soma ~-241 na volta (60 * -4,02s), e fechar o gap até
+  // 21.027 vale +241 densos ao longo da pista — comparável ao slope de finish
+  // (60/s), sem dominar os ~2070 de progresso. Baseline inicializada no reset
+  // (inclusive prefixo WR) p/ não farmar vantagem instantânea largando do meio.
+  if (PACE) {
+    const adv = paceAdvantage();
+    reward += PACE_WEIGHT * (adv - prevPaceAdv);
+    prevPaceAdv = adv;
+  }
+  // Crash escalado (2026-12-29): desconto pelo progresso ja feito — bater
+  // aos 800m nao e igual a bater na largada; quem avancou aprendeu algo.
+  const progRatio = Math.min(1, Math.max(0, maxProgress / TOTAL));
+  if (st.maxImpulse > 2.0) reward -= 0.1 * Math.min(st.maxImpulse, 20.0) * (1 - 0.5 * progRatio);
   prevAction = ctrl;
   const { upY } = fillObs(st, proj, dtSec, stepF32);
   if (upY < 0.5) flippedFrames += st.actualTicks; else flippedFrames = 0;
@@ -267,8 +316,9 @@ function doStep(actionId, substeps) {
   if (st.hasFinished) {
     terminated = true;
     const finishSec = (st.finishFrames ?? st.frames) / 1000.0;
-    const maxSec = MAX_FRAMES / 1000.0;
-    reward += 200.0 + Math.max(0.0, (maxSec - finishSec) * 10.0);
+    // ancorado: 1400 no PB 29.708s, +60 por segundo mais rápido, piso 200
+    // (terminar devagar continua muito melhor que não terminar)
+    reward += (Number(process.env.FINISH_BONUS) || 0) + Math.max(200.0, 1400.0 + ((Number(process.env.FINISH_REF) || 29.708) - finishSec) * 60.0);
   } else if (
     st.frames >= MAX_FRAMES ||
     noProgressFrames >= 4000 ||
@@ -277,7 +327,7 @@ function doStep(actionId, substeps) {
     st.position.y < minWorldY
   ) {
     truncated = true;
-    if (st.frames < MAX_FRAMES) reward -= 10.0; // stuck / off track / flipped
+    if (st.frames < MAX_FRAMES) reward -= 25.0 * (1 - 0.5 * progRatio); // stuck/off/flipped, escalado
   }
   const off = OBS_DIM * 4;
   stepDV.setFloat32(off+0, reward, true);
